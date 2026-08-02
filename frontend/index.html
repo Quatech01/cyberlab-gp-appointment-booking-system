@@ -1,0 +1,371 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'">
+  <title>NHS GP Appointment Booking</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    :root {
+      --nhs-blue: #005EB8; --nhs-dark: #003087; --nhs-light: #d8e8f4;
+      --bg: #f0f4f5; --text: #212b32; --border: #adb5bd; --white: #ffffff;
+      --success: #007f3b; --error: #d5281b; --warn: #ffb81c;
+    }
+    body { font-family: "Frutiger W01", Arial, sans-serif; background: var(--bg); color: var(--text); min-height: 100vh; }
+    header { background: var(--nhs-blue); color: #fff; padding: 0 24px; display: flex; align-items: center; justify-content: space-between; height: 56px; }
+    header .logo { font-size: 1.4rem; font-weight: 700; letter-spacing: -0.5px; }
+    header nav a { color: #fff; text-decoration: none; margin-left: 16px; font-size: 0.9rem; }
+    header nav a:hover { text-decoration: underline; }
+    #user-info { font-size: 0.85rem; color: #cfe7ff; }
+    main { max-width: 960px; margin: 32px auto; padding: 0 16px; }
+    h1 { font-size: 1.8rem; color: var(--nhs-dark); margin-bottom: 8px; }
+    h2 { font-size: 1.3rem; color: var(--nhs-dark); margin-bottom: 16px; }
+    .card { background: var(--white); border: 1px solid var(--border); border-radius: 4px; padding: 24px; margin-bottom: 24px; }
+    .form-group { margin-bottom: 16px; }
+    label { display: block; font-weight: 600; margin-bottom: 4px; font-size: 0.95rem; }
+    input, select, textarea { width: 100%; padding: 10px 12px; border: 2px solid var(--border); border-radius: 4px; font-size: 1rem; }
+    input:focus, select:focus, textarea:focus { outline: none; border-color: var(--nhs-blue); }
+    .btn { display: inline-block; padding: 12px 24px; background: var(--nhs-blue); color: #fff; border: none; border-radius: 4px; font-size: 1rem; font-weight: 600; cursor: pointer; text-decoration: none; }
+    .btn:hover { background: var(--nhs-dark); }
+    .btn-danger { background: var(--error); }
+    .btn-danger:hover { background: #a01f14; }
+    .btn-sm { padding: 6px 14px; font-size: 0.85rem; }
+    .alert { padding: 12px 16px; border-radius: 4px; margin-bottom: 16px; font-size: 0.95rem; }
+    .alert-error { background: #fdf0ef; border-left: 4px solid var(--error); color: var(--error); }
+    .alert-success { background: #e8f4ee; border-left: 4px solid var(--success); color: var(--success); }
+    table { width: 100%; border-collapse: collapse; }
+    th { background: var(--nhs-blue); color: #fff; padding: 10px 12px; text-align: left; font-size: 0.9rem; }
+    td { padding: 10px 12px; border-bottom: 1px solid #e5e7eb; font-size: 0.9rem; }
+    tr:last-child td { border-bottom: none; }
+    .badge { display: inline-block; padding: 2px 10px; border-radius: 20px; font-size: 0.78rem; font-weight: 600; }
+    .badge-booked { background: #cfe7ff; color: var(--nhs-dark); }
+    .badge-cancelled { background: #fdf0ef; color: var(--error); }
+    .badge-completed { background: #e8f4ee; color: var(--success); }
+    .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+    @media (max-width: 640px) { .grid-2 { grid-template-columns: 1fr; } }
+    .gp-card { background: var(--white); border: 2px solid var(--border); border-radius: 4px; padding: 16px; cursor: pointer; transition: border-color 0.15s; }
+    .gp-card:hover, .gp-card.selected { border-color: var(--nhs-blue); }
+    .gp-card h3 { color: var(--nhs-dark); margin-bottom: 4px; }
+    .gp-card p { font-size: 0.85rem; color: #5a6470; margin-bottom: 2px; }
+    .slot-grid { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+    .slot-btn { padding: 8px 14px; background: var(--nhs-light); border: 2px solid var(--nhs-blue); border-radius: 4px; cursor: pointer; font-size: 0.85rem; font-weight: 600; color: var(--nhs-dark); }
+    .slot-btn:hover, .slot-btn.selected { background: var(--nhs-blue); color: #fff; }
+    .tabs { display: flex; gap: 0; border-bottom: 2px solid var(--nhs-blue); margin-bottom: 24px; }
+    .tab { padding: 10px 20px; cursor: pointer; background: none; border: none; font-size: 0.95rem; color: var(--text); border-bottom: 3px solid transparent; margin-bottom: -2px; }
+    .tab.active { color: var(--nhs-blue); border-bottom-color: var(--nhs-blue); font-weight: 600; }
+  </style>
+</head>
+<body>
+<header>
+  <span class="logo">NHS GP Booking</span>
+  <nav id="nav-links"></nav>
+  <span id="user-info"></span>
+</header>
+<main id="app"></main>
+
+<script>
+let accessToken = null;
+let currentUser = null;
+let csrfToken = null;
+
+async function api(path, options = {}) {
+  const headers = {
+    'Content-Type': 'application/json',
+    ...(accessToken ? { 'Authorization': `Bearer ${accessToken}` } : {}),
+    ...(csrfToken && options.method && options.method !== 'GET' ? { 'X-CSRF-Token': csrfToken } : {}),
+    ...options.headers,
+  };
+  const res = await fetch(`/api${path}`, { ...options, headers });
+  if (res.status === 401) { logout(); return null; }
+  return res;
+}
+
+function msg(text, type = 'error') {
+  return `<div class="alert alert-${type}">${text}</div>`;
+}
+
+function badgeStatus(s) {
+  return `<span class="badge badge-${s}">${s}</span>`;
+}
+
+function updateNav() {
+  const nav = document.getElementById('nav-links');
+  const info = document.getElementById('user-info');
+  if (currentUser) {
+    let links = '<a href="#" onclick="navigate(\'/dashboard\')">Dashboard</a>';
+    if (currentUser.role === 'patient') links += '<a href="#" onclick="navigate(\'/book\')">Book Appointment</a>';
+    links += '<a href="#" onclick="logout()">Sign out</a>';
+    nav.innerHTML = links;
+    info.textContent = `${currentUser.full_name} (${currentUser.role})`;
+  } else {
+    nav.innerHTML = '<a href="#" onclick="navigate(\'/login\')">Sign in</a><a href="#" onclick="navigate(\'/register\')">Register</a>';
+    info.textContent = '';
+  }
+}
+
+const routes = {};
+function navigate(path) {
+  history.pushState({}, '', path);
+  render(path);
+}
+window.addEventListener('popstate', () => render(location.pathname));
+
+function render(path) {
+  const handler = routes[path] || routes['/'];
+  const app = document.getElementById('app');
+  const result = handler();
+  if (result instanceof Promise) {
+    result.then(html => { app.innerHTML = html; attachHandlers(path); });
+  } else {
+    app.innerHTML = result;
+    attachHandlers(path);
+  }
+  updateNav();
+}
+
+function attachHandlers(path) {
+  if (path === '/login') attachLogin();
+  else if (path === '/register') attachRegister();
+  else if (path === '/book') attachBook();
+}
+
+routes['/'] = () => { navigate(currentUser ? '/dashboard' : '/login'); return ''; };
+routes['/login'] = loginPage;
+routes['/register'] = registerPage;
+routes['/dashboard'] = dashboardPage;
+routes['/book'] = bookPage;
+
+function loginPage() {
+  return `<div class="card" style="max-width:480px;margin:0 auto">
+    <h1>Sign in</h1><p style="margin-bottom:20px;color:#5a6470">Access your NHS GP appointments</p>
+    <div id="login-msg"></div>
+    <div class="form-group"><label for="email">Email address</label><input id="l-email" type="email" autocomplete="email"></div>
+    <div class="form-group"><label for="pass">Password</label><input id="l-pass" type="password" autocomplete="current-password"></div>
+    <button class="btn" id="login-btn">Sign in</button>
+    <p style="margin-top:16px;font-size:0.9rem">New patient? <a href="#" onclick="navigate('/register')">Register</a></p>
+  </div>`;
+}
+
+function attachLogin() {
+  document.getElementById('login-btn').addEventListener('click', async () => {
+    const email = document.getElementById('l-email').value;
+    const pass = document.getElementById('l-pass').value;
+    const msgEl = document.getElementById('login-msg');
+    const res = await fetch('/api/auth/login', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email, password: pass })
+    });
+    const data = await res.json();
+    if (!res.ok) { msgEl.innerHTML = msg(data.error || 'Login failed'); return; }
+    accessToken = data.access_token;
+    csrfToken = data.csrf_token;
+    const me = await api('/auth/me');
+    if (!me) return;
+    currentUser = await me.json();
+    navigate('/dashboard');
+  });
+}
+
+function registerPage() {
+  return `<div class="card" style="max-width:560px;margin:0 auto">
+    <h1>Register as a patient</h1>
+    <div id="reg-msg"></div>
+    <div class="grid-2">
+      <div class="form-group"><label>Full name</label><input id="r-name" type="text"></div>
+      <div class="form-group"><label>Username</label><input id="r-user" type="text"></div>
+    </div>
+    <div class="grid-2">
+      <div class="form-group"><label>Email</label><input id="r-email" type="email"></div>
+      <div class="form-group"><label>Password</label><input id="r-pass" type="password"></div>
+    </div>
+    <div class="grid-2">
+      <div class="form-group"><label>NHS Number (optional)</label><input id="r-nhs" type="text" placeholder="943 476 5919"></div>
+      <div class="form-group"><label>Date of birth</label><input id="r-dob" type="date"></div>
+    </div>
+    <div class="form-group"><label>Phone</label><input id="r-phone" type="tel"></div>
+    <button class="btn" id="reg-btn">Create account</button>
+    <p style="margin-top:16px;font-size:0.9rem">Already registered? <a href="#" onclick="navigate('/login')">Sign in</a></p>
+  </div>`;
+}
+
+function attachRegister() {
+  document.getElementById('reg-btn').addEventListener('click', async () => {
+    const msgEl = document.getElementById('reg-msg');
+    const body = {
+      full_name: document.getElementById('r-name').value,
+      username: document.getElementById('r-user').value,
+      email: document.getElementById('r-email').value,
+      password: document.getElementById('r-pass').value,
+      nhs_number: document.getElementById('r-nhs').value || null,
+      date_of_birth: document.getElementById('r-dob').value || null,
+      phone: document.getElementById('r-phone').value || null
+    };
+    const res = await fetch('/api/auth/register', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+    });
+    const data = await res.json();
+    if (!res.ok) { msgEl.innerHTML = msg(data.error || JSON.stringify(data.errors)); return; }
+    msgEl.innerHTML = msg('Account created! Please sign in.', 'success');
+    setTimeout(() => navigate('/login'), 1500);
+  });
+}
+
+async function dashboardPage() {
+  if (!currentUser) { navigate('/login'); return ''; }
+
+  if (currentUser.role === 'patient') {
+    const res = await api('/appointments/my');
+    const appts = res ? await res.json() : [];
+    const rows = appts.map(a => `<tr>
+      <td>${a.booking_reference}</td>
+      <td>${a.appointment_date} ${a.appointment_time}</td>
+      <td>${a.gp_name}</td>
+      <td>${a.surgery_name}</td>
+      <td>${a.reason || '—'}</td>
+      <td>${badgeStatus(a.status)}</td>
+      <td>${a.status === 'booked' ? `<button class="btn btn-danger btn-sm" onclick="cancelAppt(${a.id})">Cancel</button>` : ''}</td>
+    </tr>`).join('') || '<tr><td colspan="7" style="text-align:center;color:#5a6470">No appointments yet</td></tr>';
+    return `<h1>My Appointments</h1>
+      <button class="btn" onclick="navigate('/book')" style="margin-bottom:20px">Book new appointment</button>
+      <div class="card" style="overflow-x:auto">
+        <table><thead><tr><th>Reference</th><th>Date & Time</th><th>GP</th><th>Surgery</th><th>Reason</th><th>Status</th><th></th></tr></thead>
+        <tbody>${rows}</tbody></table>
+      </div>`;
+  }
+
+  if (currentUser.role === 'admin') {
+    const [apptRes, userRes] = await Promise.all([api('/appointments'), api('/admin/users')]);
+    const appts = apptRes ? await apptRes.json() : [];
+    const users = userRes ? await userRes.json() : [];
+    const rows = appts.slice(0, 20).map(a => `<tr>
+      <td>${a.booking_reference}</td>
+      <td>${a.appointment_date} ${a.appointment_time}</td>
+      <td>${a.patient_name}</td>
+      <td>${a.gp_name}</td>
+      <td>${badgeStatus(a.status)}</td>
+    </tr>`).join('');
+    return `<h1>Admin Dashboard</h1>
+      <div class="grid-2" style="margin-bottom:24px">
+        <div class="card"><h2>Total Appointments</h2><p style="font-size:2rem;font-weight:700;color:var(--nhs-blue)">${appts.length}</p></div>
+        <div class="card"><h2>Registered Users</h2><p style="font-size:2rem;font-weight:700;color:var(--nhs-blue)">${users.length}</p></div>
+      </div>
+      <div class="card" style="overflow-x:auto">
+        <h2>Recent Appointments</h2>
+        <table><thead><tr><th>Reference</th><th>Date & Time</th><th>Patient</th><th>GP</th><th>Status</th></tr></thead>
+        <tbody>${rows}</tbody></table>
+      </div>`;
+  }
+
+  if (currentUser.role === 'gp') {
+    return `<h1>GP Dashboard</h1><div class="card"><p>GP schedule view — use the API directly or extend this UI.</p></div>`;
+  }
+
+  return '<h1>Dashboard</h1>';
+}
+
+async function bookPage() {
+  if (!currentUser || currentUser.role !== 'patient') { navigate('/dashboard'); return ''; }
+  const res = await api('/gps');
+  const gps = res ? await res.json() : [];
+  const cards = gps.map(g => `<div class="gp-card" id="gp-${g.id}" onclick="selectGp(${g.id})">
+    <h3>${g.full_name}</h3>
+    <p>${g.surgery_name}</p>
+    <p>${g.surgery_address}</p>
+    <p style="margin-top:6px;font-size:0.8rem;color:var(--nhs-blue)">GMC: ${g.gmc_number}</p>
+  </div>`).join('');
+  return `<h1>Book an Appointment</h1>
+    <div id="book-msg"></div>
+    <div class="card">
+      <h2>Step 1 — Choose a GP</h2>
+      <div class="grid-2">${cards}</div>
+    </div>
+    <div class="card" id="slots-section" style="display:none">
+      <h2>Step 2 — Choose a slot</h2>
+      <div id="slots-container"></div>
+    </div>
+    <div class="card" id="confirm-section" style="display:none">
+      <h2>Step 3 — Confirm</h2>
+      <p id="confirm-details"></p>
+      <div class="form-group" style="margin-top:12px"><label>Reason for appointment (optional)</label>
+        <textarea id="appt-reason" rows="3" maxlength="500"></textarea></div>
+      <button class="btn" id="confirm-btn">Confirm booking</button>
+    </div>`;
+}
+
+let selectedGpId = null, selectedSlotId = null, selectedSlotData = null;
+
+async function selectGp(gpId) {
+  document.querySelectorAll('.gp-card').forEach(c => c.classList.remove('selected'));
+  document.getElementById('gp-' + gpId).classList.add('selected');
+  selectedGpId = gpId;
+  selectedSlotId = null;
+  const res = await api('/gps/' + gpId + '/slots');
+  const slots = res ? await res.json() : [];
+  const section = document.getElementById('slots-section');
+  const container = document.getElementById('slots-container');
+  if (!slots.length) { container.innerHTML = '<p>No available slots for this GP.</p>'; section.style.display = 'block'; return; }
+
+  const byDate = {};
+  slots.forEach(s => { if (!byDate[s.slot_date]) byDate[s.slot_date] = []; byDate[s.slot_date].push(s); });
+  let html = '';
+  for (const [date, daySlots] of Object.entries(byDate).slice(0, 5)) {
+    html += `<p style="font-weight:600;margin-top:12px">${date}</p><div class="slot-grid">`;
+    daySlots.forEach(s => { html += `<button class="slot-btn" id="slot-${s.id}" onclick="selectSlot(${s.id},'${s.slot_date}','${s.slot_time}')">${s.slot_time}</button>`; });
+    html += '</div>';
+  }
+  container.innerHTML = html;
+  section.style.display = 'block';
+  document.getElementById('confirm-section').style.display = 'none';
+}
+
+function selectSlot(slotId, date, time) {
+  document.querySelectorAll('.slot-btn').forEach(b => b.classList.remove('selected'));
+  const btn = document.getElementById('slot-' + slotId);
+  if (btn) btn.classList.add('selected');
+  selectedSlotId = slotId;
+  selectedSlotData = { date, time };
+  const gpCard = document.getElementById('gp-' + selectedGpId);
+  const gpName = gpCard ? gpCard.querySelector('h3').textContent : 'Selected GP';
+  const confirmSection = document.getElementById('confirm-section');
+  document.getElementById('confirm-details').innerHTML = `<strong>GP:</strong> ${gpName}<br><strong>Date:</strong> ${date}<br><strong>Time:</strong> ${time}`;
+  confirmSection.style.display = 'block';
+  const btn2 = document.getElementById('confirm-btn');
+  btn2.onclick = confirmBooking;
+}
+
+async function confirmBooking() {
+  const reason = document.getElementById('appt-reason').value;
+  const res = await api('/appointments', {
+    method: 'POST',
+    body: JSON.stringify({ gp_id: selectedGpId, slot_id: selectedSlotId, reason })
+  });
+  const msgEl = document.getElementById('book-msg');
+  if (!res) return;
+  const data = await res.json();
+  if (!res.ok) { msgEl.innerHTML = msg(data.error || 'Booking failed'); return; }
+  msgEl.innerHTML = msg(`Appointment booked! Reference: ${data.booking_reference}`, 'success');
+  setTimeout(() => navigate('/dashboard'), 2000);
+}
+
+async function cancelAppt(id) {
+  if (!confirm('Cancel this appointment?')) return;
+  const res = await api('/appointments/' + id, { method: 'DELETE' });
+  if (!res) return;
+  const data = await res.json();
+  if (!res.ok) { alert(data.error); return; }
+  render(location.pathname);
+}
+
+function logout() {
+  if (accessToken) {
+    fetch('/api/auth/logout', { method: 'POST', headers: { 'Content-Type': 'application/json' } });
+  }
+  accessToken = null; currentUser = null; csrfToken = null;
+  navigate('/login');
+}
+
+render(location.pathname);
+</script>
+</body>
+</html>
